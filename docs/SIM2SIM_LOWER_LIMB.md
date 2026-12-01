@@ -240,14 +240,15 @@ dq_policy = sign * dq_deploy
 
 ## 6. 动作协议与腿部目标
 
-当前 `LowerBodyPositionAction` 继承 `JointPositionAction` 的下肢映射；自定义部分只追加独立上肢运动推进。
+当前 `LowerBodyPositionAction` 继承 `JointPositionAction` 的下肢映射。训练时，执行延迟作用于处理后的目标角。
 
 ```text
-q_target_policy = q0_policy_lower + 0.5 * a
+q_raw = q0_policy_lower + 0.5 * a
+q_target_policy = clip(q_raw, q_min, q_max)
 q_target_deploy = (q_target_policy - zero_offset_lower) / sign_lower
 ```
 
-`a` 为 12 维确定性网络输出。它是默认关节位置上的偏移系数，不是当前角度增量、角速度或力矩。当前动作项 `clip=None`，Runner 的 `clip_actions=None`；不能自行增加 tanh 或假定输出在 `[-1,1]`。部署控制器若有独立限位/限幅，应显式记录，并保留上一动作观测为网络原始输出。
+`a` 为 12 维确定性网络输出，表示相对默认姿态的偏移系数。部署时按 checkpoint 对应的 `params/env.yaml` 中 `actions.joint_pos.clip` 处理目标角。新版默认使用 G1 USD 的关节硬限位，历史 checkpoint 可能保存为 `null`，此时直接使用 `q_raw`。Runner 默认 `clip_actions=None`。上一动作观测使用网络原始输出。
 
 | 动作索引 | 关节名 | 全身观测索引 | `q0_policy_lower` / rad | 本机 MuJoCo motor 索引 |
 | --- | --- | --- | --- | --- |
@@ -447,7 +448,7 @@ p_eff += delta * min(1, 0.02 * T_policy / max(norm(delta), 1e-8))
 | 浮动基座 | `fix_root_link=False` |
 | 初始根位置 | `(0,0,0.75) m`，相对子环境原点 |
 | 初始根旋转 | `(0,0,0.7071,0.7071)`，当前 `xyzw` 约定；此全局初始朝向不是部署必须沿用的值 |
-| 自碰撞 | 训练配置关闭 |
+| 自碰撞 | Lower 训练关闭自碰撞，手臂碰撞体沿用原始 USD 配置 |
 | 软关节位置限位系数 | 0.9，用于训练相关软限位语义，不是部署限位的覆盖值 |
 | PhysX 求解迭代 | position=8，velocity=4 |
 | 机器人刚体线/角阻尼 | 配置为 0；不等同于关节 PD 阻尼 |
@@ -466,9 +467,9 @@ p_eff += delta * min(1, 0.02 * T_policy / max(norm(delta), 1e-8))
 | 膝 | DC motor | 200 | 5.0 | 139 | 20 | 0.03 |
 | 踝 pitch | DC motor | 20 | 0.2 | 50 | 37 | 0.03 |
 | 踝 roll | DC motor | 20 | 0.1 | 50 | 37 | 0.03 |
-| 腰 yaw | 隐式 PD | 5000 | 5 | 88 | 32 | 0.001 |
-| 腰 roll/pitch | 隐式 PD | 5000 | 5 | 50 | 37 | 0.001 |
-| 肩、肘、腕 | 隐式 PD | 3000 | 10 | 300 | 100 | 0.001 |
+| 腰 yaw | 隐式 PD | 200 | 5 | 88 | 32 | 0.001 |
+| 腰 roll/pitch | 隐式 PD | 40 | 5 | 50 | 37 | 0.001 |
+| 肩、肘、腕 | 隐式 PD | 40 | 1 | 25 | 37 | 0.001 |
 | 手指 | 隐式 PD | 20 | 2 | 300 | 100 | 0.001 |
 
 训练 DC 电机 `saturation_effort`：髋/膝为 180 Nm，踝为 80 Nm。实际力矩不是只有固定对称限幅：先计算 PD 力矩，再结合实测转速、电机速度限值及饱和力矩求出可用力矩区间。`saturation_effort` 也不等同于表中的力矩限值。

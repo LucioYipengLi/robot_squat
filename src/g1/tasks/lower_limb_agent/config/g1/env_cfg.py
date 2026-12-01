@@ -151,6 +151,17 @@ class ActionsCfg:
         joint_names=[".*_hip_.*", ".*_knee_joint", ".*_ankle_.*"],
         scale=0.5,
         use_default_offset=True,
+        # Absolute target angles in rad, from the G1 USD revolute-joint limits.
+        # Lists round-trip through the checkpoint's env.yaml as plain sequences.
+        clip={
+            ".*_hip_pitch_joint": [-2.5307, 2.8798],
+            "left_hip_roll_joint": [-0.5236, 2.9671],
+            "right_hip_roll_joint": [-2.9671, 0.5236],
+            ".*_hip_yaw_joint": [-2.7576, 2.7576],
+            ".*_knee_joint": [-0.087267, 2.8798],
+            ".*_ankle_pitch_joint": [-0.87267, 0.5236],
+            ".*_ankle_roll_joint": [-0.2618, 0.2618],
+        },
     )
 
 @configclass

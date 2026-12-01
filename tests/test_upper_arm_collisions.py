@@ -1,4 +1,4 @@
-"""Arm geometry is restored before cloning, without changing Lower's collision model."""
+"""Upper arm geometry is restored before cloning, with Lower's original collision model."""
 
 import os
 from pathlib import Path
@@ -101,8 +101,8 @@ def test_disabled_collision_shape_is_reported_instead_of_silently_spawning_a_vis
         restore_arm_collisions(stage.GetDefaultPrim())
 
 
-def test_fixed_and_mobile_upper_use_repaired_spawner_and_lower_keeps_its_existing_asset():
-    from g1.tasks.lower_limb_agent.config.g1.utils.assets import G1_29DOF_CFG as lower
+def test_upper_restores_arm_collisions_and_lower_keeps_its_original_collision_model():
+    from g1.tasks.lower_limb_agent.config.g1.env_cfg import LowerLimbAgentEnvCfg
     from g1.tasks.upper_limb_agent.config.g1.env_cfg import UpperLimbAgentEnvCfg
     from g1.tasks.upper_limb_agent.config.g1.mobile_env_cfg import UpperLimbMobileEnvCfg
 
@@ -112,7 +112,30 @@ def test_fixed_and_mobile_upper_use_repaired_spawner_and_lower_keeps_its_existin
         assert cfg.scene.robot.spawn.variants == {"Physics": "SimplifiedPhysX"}
         cfg.teleop_mode()
         assert cfg.scene.robot.spawn.func is spawn_g1_with_arm_collisions
+    lower = LowerLimbAgentEnvCfg().scene.robot
     assert lower.spawn.func in (sim_utils.spawn_from_usd, "isaaclab.sim.spawners.from_files.from_files:spawn_from_usd")
+    assert lower.spawn.variants is None
+    assert lower.spawn.fix_root_link is False
+    physx, newton = lower.spawn.articulation_props
+    assert physx.enabled_self_collisions is False
+    assert newton.self_collision_enabled is False
+    mobile = UpperLimbMobileEnvCfg().scene.robot
+    for group in ("arms", "waist"):
+        assert lower.actuators[group] is not mobile.actuators[group]
+    arms = lower.actuators["arms"]
+    assert arms.stiffness == 3000.0
+    assert arms.damping == 10.0
+    assert arms.joint_effort_limit == 300
+    assert arms.joint_velocity_limit == 100
+    assert lower.actuators["waist"].stiffness == dict.fromkeys(
+        ("waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint"), 5000.0
+    )
+    assert mobile.actuators["arms"].stiffness == 40.0
+    assert mobile.actuators["waist"].stiffness == {
+        "waist_yaw_joint": 200.0,
+        "waist_roll_joint": 40.0,
+        "waist_pitch_joint": 40.0,
+    }
 
 
 @pytest.mark.integration

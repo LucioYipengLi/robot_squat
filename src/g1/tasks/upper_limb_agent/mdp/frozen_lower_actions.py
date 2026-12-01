@@ -12,7 +12,7 @@ from isaaclab.envs.mdp.actions.joint_actions import JointPositionAction
 from isaaclab.managers import ActionTerm, ActionTermCfg, ObservationManager
 from isaaclab.utils import configclass
 
-from ..frozen_lower import DEFAULT_LOWER_CHECKPOINT, FrozenLowerPolicy, lower_actor_config
+from ..frozen_lower import DEFAULT_LOWER_CHECKPOINT, FrozenLowerPolicy, load_lower_action_clip, lower_actor_config
 from .actions import UpperJointPositionAction, UpperJointPositionActionCfg
 from .kinematics import link_origin_linear_acceleration_w
 
@@ -385,6 +385,7 @@ class FrozenLowerAction(UpperJointPositionAction):
         if not math.isclose(env.step_dt, control_dt, rel_tol=0, abs_tol=1e-10):
             raise ValueError("Upper and frozen Lower must use the same control period in this version")
         source = lower.actions.joint_pos
+        clip = load_lower_action_clip(cfg.checkpoint_path)
         self.lower_action = JointPositionAction(
             JointPositionActionCfg(
                 asset_name=cfg.asset_name,
@@ -393,7 +394,7 @@ class FrozenLowerAction(UpperJointPositionAction):
                 scale=copy.deepcopy(source.scale),
                 offset=copy.deepcopy(source.offset),
                 use_default_offset=source.use_default_offset,
-                clip=copy.deepcopy(source.clip),
+                clip=clip,
             ),
             env,
         )
@@ -433,7 +434,7 @@ class FrozenLowerAction(UpperJointPositionAction):
             "preserve_order": source.preserve_order,
             "use_default_offset": source.use_default_offset,
             "offset": source.offset,
-            "clip": source.clip,
+            "clip": clip,
             "action_joint_names": self.lower_action._joint_names,
             "preview_joint_names": [self._asset.joint_names[joint] for joint in preview_ids],
             "robot_joint_names": list(self._asset.joint_names),

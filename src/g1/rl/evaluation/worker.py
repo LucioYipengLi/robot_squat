@@ -208,10 +208,14 @@ def run_worker(manifest_path: Path, job_id: str) -> int:
         else:
             from g1.tasks.lower_limb_agent.evaluation import EvaluationScenarioController, prepare_env_cfg
 
-            from .policy import load_policy
+            from .policy import _load_saved_env_config, load_policy
 
             specs = episode_specs(benchmark)
             prepare_env_cfg(env_cfg, benchmark, job, runtime["num_envs"], job["seed"])
+            saved_env_path = job["checkpoint"].get("env_config")
+            if saved_env_path:
+                saved_env = _load_saved_env_config(saved_env_path)
+                env_cfg.actions.joint_pos.clip = saved_env["actions"]["joint_pos"]["clip"]
         env_cfg.sim.device = runtime["device"]
         launch_args = {"headless": True, "device": runtime["device"], "visualizer": None}
         configure_seed(job["seed"])

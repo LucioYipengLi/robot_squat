@@ -3,18 +3,16 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-from pathlib import Path
+"""Floating Lower G1 with its original collision geometry and stiff upper-body disturbance drives."""
 
+import isaaclab.sim as sim_utils
+from isaaclab.actuators import DCMotorCfg, ImplicitActuatorCfg
+from isaaclab.assets.articulation import ArticulationCfg
+from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
 from isaaclab_newton.sim.schemas import NewtonArticulationCfg
 from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
 
-import isaaclab.sim as sim_utils
-from isaaclab.actuators import ActuatorNetMLPCfg, DCMotorCfg, IdealPDActuatorCfg, ImplicitActuatorCfg
-from isaaclab.assets.articulation import ArticulationCfg
-from isaaclab.utils import clone
-from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
-
-G1_29DOF_CFG = ArticulationCfg( 
+G1_29DOF_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
         usd_path=str(f"{ISAAC_NUCLEUS_DIR}/Robots/Unitree/G1/g1.usd"),
         activate_contact_sensors=True,
@@ -108,9 +106,7 @@ G1_29DOF_CFG = ArticulationCfg(
             saturation_effort=80.0,
         ),
         "waist": ImplicitActuatorCfg(
-            joint_names_expr=[
-                "waist_.*_joint",
-            ],
+            joint_names_expr=["waist_.*_joint"],
             joint_effort_limit={
                 "waist_yaw_joint": 88.0,
                 "waist_roll_joint": 50.0,
@@ -166,23 +162,3 @@ G1_29DOF_CFG = ArticulationCfg(
     },
     prim_path="/World/envs/env_.*/Robot",
 )
-"""Configuration for the Unitree G1 Humanoid robot for locomanipulation tasks.
-
-This configuration sets up the G1 humanoid robot for locomanipulation tasks,
-allowing both locomotion and manipulation capabilities. The robot can be configured
-for either fixed base or mobile scenarios by modifying the fix_root_link parameter.
-
-Key features:
-- Configurable base (fixed or mobile) via fix_root_link parameter
-- Optimized actuator parameters for locomanipulation tasks
-- Enhanced hand and arm configurations for manipulation
-
-Usage examples:
-    # For fixed base scenarios (upper body manipulation only)
-    fixed_base_cfg = clone(G1_29DOF_CFG)
-    fixed_base_cfg.spawn.fix_root_link = True
-
-    # For mobile scenarios (locomotion + manipulation)
-    mobile_cfg = clone(G1_29DOF_CFG)
-    mobile_cfg.spawn.fix_root_link = False
-"""

@@ -6,7 +6,15 @@ from pathlib import Path
 import pytest
 import torch
 
-from g1.tasks.upper_limb_agent.frozen_lower import DEFAULT_LOWER_CHECKPOINT, FrozenLowerPolicy, lower_actor_config
+from isaaclab.utils.io import dump_yaml
+
+from g1.tasks.lower_limb_agent.config.g1.env_cfg import LowerLimbAgentEnvCfg
+from g1.tasks.upper_limb_agent.frozen_lower import (
+    DEFAULT_LOWER_CHECKPOINT,
+    FrozenLowerPolicy,
+    load_lower_action_clip,
+    lower_actor_config,
+)
 
 PROJECT = Path(__file__).resolve().parents[1]
 
@@ -110,3 +118,14 @@ def test_missing_frozen_checkpoint_fails_with_its_path(tmp_path, interface):
     missing = tmp_path / "model_missing.pt"
     with pytest.raises(FileNotFoundError, match="model_missing.pt"):
         FrozenLowerPolicy(str(missing), lower_actor_config(), interface, "cpu")
+
+
+@pytest.mark.parametrize("clipped", [False, True], ids=["legacy", "clipped"])
+def test_frozen_lower_reads_clip_from_its_checkpoint_configuration(tmp_path, clipped):
+    checkpoint = tmp_path / "model_0.pt"
+    checkpoint.touch()
+    cfg = LowerLimbAgentEnvCfg()
+    if not clipped:
+        cfg.actions.joint_pos.clip = None
+    dump_yaml(str(tmp_path / "params/env.yaml"), cfg)
+    assert load_lower_action_clip(str(checkpoint)) == cfg.actions.joint_pos.clip

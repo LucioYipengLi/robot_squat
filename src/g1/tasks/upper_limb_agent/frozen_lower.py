@@ -37,6 +37,25 @@ def _yaml_value(path: Path, *keys):
     return node
 
 
+def _checkpoint_path(checkpoint: str) -> Path:
+    path = Path(checkpoint).expanduser()
+    if not path.is_absolute():
+        path = Path(__file__).resolve().parents[4] / path
+    path = path.resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"Frozen Lower checkpoint not found: {path}")
+    return path
+
+
+def load_lower_action_clip(checkpoint: str) -> dict | None:
+    """Use the checkpoint's target limits, including null for older policies."""
+    config = _checkpoint_path(checkpoint).parent / "params/env.yaml"
+    node = _yaml_value(config, "actions", "joint_pos", "clip")
+    if node is None:
+        raise ValueError(f"Missing actions.joint_pos.clip in {config}")
+    return yaml.safe_load(yaml.serialize(node))
+
+
 class FrozenLowerPolicy:
     """Deterministic batched actor with an explicit observation/action contract.
 
@@ -46,12 +65,7 @@ class FrozenLowerPolicy:
     """
 
     def __init__(self, checkpoint_path: str, actor_cfg: dict, interface: dict, device: str):
-        path = Path(checkpoint_path).expanduser()
-        if not path.is_absolute():
-            path = Path(__file__).resolve().parents[4] / path
-        self.path = path.resolve()
-        if not self.path.is_file():
-            raise FileNotFoundError(f"Frozen Lower checkpoint not found: {self.path}")
+        self.path = _checkpoint_path(checkpoint_path)
         saved = torch.load(self.path, map_location="cpu", weights_only=False)
         if "actor_state_dict" not in saved:
             raise ValueError("Expected a Lower model_*.pt checkpoint containing actor_state_dict")

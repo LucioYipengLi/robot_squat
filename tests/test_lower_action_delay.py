@@ -109,6 +109,27 @@ def test_zero_delay_keeps_original_dispatch_and_backend_compatibility():
         _action((0, 1.5))
 
 
+@pytest.mark.parametrize("lag", [0, 1])
+def test_policy_position_targets_are_clipped_before_dispatch_and_delay(lag):
+    action, position, output = _action((lag, lag))
+    action.cfg = LowerLimbAgentEnvCfg().actions.joint_pos
+    action._scale = action.cfg.scale
+    action._offset = torch.tensor([0.0, 0.30])
+    limits = [action.cfg.clip[".*_ankle_roll_joint"], action.cfg.clip[".*_knee_joint"]]
+    action._clip = torch.tensor(limits).expand(output.shape[0], -1, -1)
+    position.zero_()
+    action.reset()
+
+    target = torch.tensor([0.2618, -0.087267]).expand_as(output)
+    action.process_actions(torch.tensor([1.0, -1.0]).expand_as(output))
+    torch.testing.assert_close(action.processed_actions, target)
+    if lag:
+        action.apply_actions()
+        torch.testing.assert_close(output, torch.zeros_like(output))
+    action.apply_actions()
+    torch.testing.assert_close(output, target)
+
+
 def test_training_phase_defaults_and_evaluation_override():
     assert LowerLimbAgentEnvCfg().lower_action_delay_steps == (0, 0)
     assert LowerLimbAgentEnvCfg_Phase2().lower_action_delay_steps == (0, 5)
