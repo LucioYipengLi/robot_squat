@@ -23,7 +23,7 @@ from isaaclab_physx.physics import PhysxCfg
 from isaaclab_tasks.utils import PresetCfg
 
 from ... import mdp
-from .utils.assets import G1_29DOF_CFG
+from .utils.assets import G1_29DOF_CFG, UPPER_JOINT_POSITION_CLIP
 
 
 @configclass
@@ -74,6 +74,7 @@ class ActionsCfg:
         preserve_order=True,
         scale=0.5,
         use_default_offset=True,
+        clip=UPPER_JOINT_POSITION_CLIP,
         acceleration_reference_body_name="pelvis",
         acceleration_body_names=("left_wrist_yaw_link", "right_wrist_yaw_link"),
     )

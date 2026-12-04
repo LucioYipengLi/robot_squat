@@ -51,12 +51,42 @@ env.actions.pelvis_offset.enabled=false
 更换冻结模型使用 `env.actions.joint_pos.checkpoint_path=<model.pt>`。
 恢复Upper时，冻结模型哈希和接口必须与保存记录一致。
 
+### 从已有 Upper 迁移到新 Lower
+
+在 Upper Mobile 训练入口同时传入源 Upper 和新 Lower。下面以 Phase 4 的源 checkpoint 为例。
+按源训练设置传入对应的随机化阶段及其他训练参数。
+
+```bash
+uv run python -m g1.rl train --task Template-G1-Upper-Mobile-v0 \
+  --checkpoint "<源 Upper model.pt>" \
+  --frozen-lower-checkpoint "<新 Lower model.pt>" \
+  --upper-height-range -0.39 0.05 \
+  --run_name upper_new_lower --num_envs 4096 --max_iterations 2000 --viz none \
+  physics=isaacsim_physx env.domain_randomization.phase=4 \
+  env.commands.wrist_pose.range_curriculum.advance=false \
+  env.commands.wrist_pose.range_curriculum.freeze_planar_sampling=true
+```
+
+启动时检查 Lower 接口和命令包络，冻结新 Lower，恢复 Upper 权重并使用新 PPO 优化器。
+迁移沿用源课程等级和 Planar 比例，重新累计 EMA 和失败统计。
+如果新 Lower 完全覆盖源 Upper 高度范围，可省略 `--upper-height-range`。
+需要收窄时显式传入相对默认站高的上下限（m），并确保范围覆盖课程初始高度区间。
+选择的范围会写入新 Upper checkpoint。
+
+训练产物的 `artifacts/` 归档新 Lower 及其配置。保留整份运行目录，后续续训、`play`、`teleop`、
+`eval` 和 `failures mine` 会根据指定的 Upper checkpoint 加载对应的 Lower 和高度映射。
+
 ## 执行、观测和奖励
 
 动作项按配置顺序处理：速度→高度→骨盆偏移→腰臂动作／Lower推理。
 六维原始动作直接按当前回合能力范围解码，经过训练包络和骨盆参考处理后，再进入本步Lower观测。
 Lower同时接收本步腰臂关节目标预览，自己的上一动作与观测历史独立维护。
 60 Hz控制、120 Hz物理下，每控制步推理一次，两次物理子步持续施加同一组关节目标。
+
+关节裁剪作用于乘动作缩放并加上默认角度后的绝对目标角，单位为 rad。
+上肢 17 个腰臂关节使用 G1 USD 的角度限位。下肢 12 个髋、膝、踝关节优先使用所选 Lower
+checkpoint 的限位配置。新训练使用限位为 `null` 的旧 Lower 时，腿部采用 G1 USD 限位。
+Upper 新 checkpoint 记录裁剪设置。回放早于此变更的 Upper checkpoint 时沿用原执行行为。
 
 `lower_command_rate`读取六维有效命令的固定尺度差分平方和，幅值与raw越界惩罚继续只约束速度三维。
 速度幅值按每个子环境本回合的正／负向范围归一化，权重−0.05；未启用课程时使用配置的速度范围。

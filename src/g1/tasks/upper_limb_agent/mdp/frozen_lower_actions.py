@@ -394,7 +394,7 @@ class FrozenLowerAction(UpperJointPositionAction):
                 scale=copy.deepcopy(source.scale),
                 offset=copy.deepcopy(source.offset),
                 use_default_offset=source.use_default_offset,
-                clip=clip,
+                clip=source.clip if clip is None and cfg.clip_legacy_lower else clip,
             ),
             env,
         )
@@ -434,6 +434,7 @@ class FrozenLowerAction(UpperJointPositionAction):
             "preserve_order": source.preserve_order,
             "use_default_offset": source.use_default_offset,
             "offset": source.offset,
+            # Keep the checkpoint's training contract separate from the execution fallback.
             "clip": clip,
             "action_joint_names": self.lower_action._joint_names,
             "preview_joint_names": [self._asset.joint_names[joint] for joint in preview_ids],
@@ -741,6 +742,8 @@ class FrozenLowerAction(UpperJointPositionAction):
 class FrozenLowerActionCfg(UpperJointPositionActionCfg):
     class_type: type = FrozenLowerAction
     checkpoint_path: str = DEFAULT_LOWER_CHECKPOINT
+    clip_legacy_lower: bool = True
+    """Use the G1 leg limits for a frozen actor trained without target clipping."""
     command_action_name: str = "lower_command"
     height_action_name: str = "height_offset"
     pelvis_action_name: str | None = None

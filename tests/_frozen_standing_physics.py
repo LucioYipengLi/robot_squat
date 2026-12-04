@@ -43,6 +43,8 @@ def main():
             assert action.lower_actions.shape == (4, 12)
             assert not hasattr(env, "upper_body_motion")
             assert set(action._joint_ids.tolist()).isdisjoint(action.lower_action._joint_ids.tolist())
+            assert action._clip.isfinite().all() and action._clip.shape[1] == 17
+            assert action.lower_action._clip.isfinite().all() and action.lower_action._clip.shape[1] == 12
             # Compare against the original Lower observation functions, on the same live state.
             from g1.tasks.lower_limb_agent.config.g1.env_cfg import ObservationsCfg
 

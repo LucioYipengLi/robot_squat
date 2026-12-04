@@ -20,6 +20,13 @@ from g1.rl.evaluation.upper_fixed_targets import ARM_MODES, resolve_upper_height
 from g1.rl.evaluation.upper_q import PROTOCOL as Q_PROTOCOL
 from g1.rl.evaluation.upper_q import SIDES, quaternion_xyzw
 
+from .checkpoint_lower import (
+    lower_interfaces_match,
+    lower_training_height,
+    restore_checkpoint_height,
+    restore_joint_target_clip,
+    select_checkpoint_lower,
+)
 from .mdp.pose_override import PoseOverride
 from .mdp.workspace_quality import WorkspaceQualityCfg
 from .q_eval_recording import QWindows
@@ -52,33 +59,7 @@ class UpperEvalSetup:
 def _select_lower(checkpoint, lower, default_path):
     if override := checkpoint.get("frozen_lower_override"):
         return Path(override["path"]), override["sha256"]
-    archive = Path(checkpoint["path"]).parent / "artifacts/frozen_lower_model.pt"
-    default = Path(default_path).expanduser()
-    original = Path(lower["checkpoint"]).expanduser() if lower.get("checkpoint") else default
-    lower_path = next(
-        (
-            path.resolve()
-            for path in (archive, original, default)
-            if path.is_file() and digest_file(path) == lower["sha256"]
-        ),
-        None,
-    )
-    if lower_path is None:
-        raise ValueError(
-            f"Matching frozen Lower model not found for {checkpoint['path']}; expected archive at {archive}"
-        )
-    return lower_path, lower["sha256"]
-
-
-def _lower_training_height(path):
-    saved = torch.load(path, map_location="cpu", weights_only=True)
-    state = (saved.get("infos") or {}).get("g1_curriculum") or {}
-    if state.get("family") != "g1.lower_limb_agent" or "actor_state_dict" not in saved:
-        raise ValueError(f"Expected a frozen Lower actor checkpoint with curriculum metadata: {path}")
-    height = state.get("distribution", {}).get("ranges", {}).get("height_offset")
-    if height is None:
-        raise ValueError(f"Frozen Lower checkpoint does not record its training height range: {path}")
-    return height
+    return select_checkpoint_lower(checkpoint["path"], lower, default_path), lower["sha256"]
 
 
 def prepare_env_cfg(cfg, benchmark, checkpoint, num_envs, seed):
@@ -92,14 +73,14 @@ def prepare_env_cfg(cfg, benchmark, checkpoint, num_envs, seed):
     if not lower.get("sha256") or not lower.get("interface"):
         raise ValueError("Upper checkpoint must identify its frozen Lower actor and interface")
     lower_path, lower_sha256 = _select_lower(checkpoint, lower, cfg.actions.joint_pos.checkpoint_path)
+    restore_checkpoint_height(cfg, infos)
+    restore_joint_target_clip(cfg, infos, playback=True)
     curriculum = cfg.commands.wrist_pose.range_curriculum
     height_range = None
     requested = checkpoint.get("upper_height_range")
     if checkpoint.get("frozen_lower_override") or requested is not None:
         original = cfg.actions.height_offset.height_offset_range
-        if list(original) != interface.get("height_offset_range"):
-            raise ValueError("Upper checkpoint control interface differs before adaptation: height_offset_range")
-        height_range = resolve_upper_height_range(original, _lower_training_height(lower_path), requested)
+        height_range = resolve_upper_height_range(original, lower_training_height(lower_path), requested)
         cfg.actions.height_offset.height_offset_range = height_range
         initial_lo, initial_hi = curriculum.initial_lower_ranges[0]
         # Preserve curriculum interpolation even when the new Lower has a smaller range than Level 0.
@@ -151,7 +132,9 @@ def load_policy(env, agent_cfg, checkpoint, saved, setup, *, device):
         raise ValueError(f"Upper checkpoint control interface differs: {', '.join(differing)}")
     lower = raw.action_manager.get_term("joint_pos").frozen_policy
     expected_lower = infos["g1_frozen_lower"]
-    if lower.metadata["sha256"] != setup.lower_sha256 or lower.interface != expected_lower["interface"]:
+    if lower.metadata["sha256"] != setup.lower_sha256 or not lower_interfaces_match(
+        expected_lower["interface"], lower.interface, replacement=bool(checkpoint.get("frozen_lower_override"))
+    ):
         raise ValueError("Frozen Lower model or interface differs from the Upper checkpoint")
     command = raw.command_manager.get_term("wrist_pose")
     curriculum = command.range_curriculum

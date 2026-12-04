@@ -24,7 +24,7 @@ from .env_cfg import (
     UpperLimbAgentEnvCfg,
     UpperLimbAgentSceneCfg,
 )
-from .utils.assets import mobile_robot_cfg
+from .utils.assets import UPPER_JOINT_POSITION_CLIP, mobile_robot_cfg
 
 
 @configclass
@@ -71,6 +71,7 @@ class MobileActionsCfg:
         preserve_order=True,
         scale=0.5,
         use_default_offset=True,
+        clip=UPPER_JOINT_POSITION_CLIP,
         command_action_name="lower_command",
         height_action_name="height_offset",
         pelvis_action_name="pelvis_offset",

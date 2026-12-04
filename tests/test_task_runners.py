@@ -131,14 +131,26 @@ def test_upper_g1_resolves_its_own_configs():
 
 
 def test_mobile_upper_owns_velocity_commands_and_upper_actions_and_uses_latest_lower_legs():
+    from isaaclab.utils.string import resolve_matching_names_values
+
     from isaaclab_tasks.utils.hydra import resolve_task_config
 
+    from g1.tasks.lower_limb_agent.config.g1.env_cfg import ActionsCfg as LowerActionsCfg
     from g1.tasks.lower_limb_agent.config.g1.utils.assets import G1_29DOF_CFG as lower
+    from g1.tasks.upper_limb_agent.config.g1.env_cfg import ActionsCfg as UpperActionsCfg
+    from g1.tasks.upper_limb_agent.mdp.actions import LEG_JOINT_NAMES
 
     task = "Template-G1-Upper-Mobile-v0"
     env, agent = resolve_task_config(task, "rsl_rl_cfg_entry_point", overrides=["physics=isaacsim_physx"])
     assert resolve_task_family(task) == "upper_limb_agent"
     assert env.actions.joint_pos.class_type.__name__ == "FrozenLowerAction"
+    upper_joints = env.actions.joint_pos.joint_names
+    assert env.actions.joint_pos.clip_legacy_lower
+    assert env.actions.joint_pos.clip == UpperActionsCfg().joint_pos.clip
+    _, clipped_upper, _ = resolve_matching_names_values(env.actions.joint_pos.clip, upper_joints)
+    _, clipped_lower, _ = resolve_matching_names_values(LowerActionsCfg().joint_pos.clip, LEG_JOINT_NAMES)
+    assert set(clipped_upper).isdisjoint(clipped_lower)
+    assert len(clipped_upper) == 17 and len(clipped_lower) == 12
     assert list(vars(env.actions)) == ["lower_command", "height_offset", "pelvis_offset", "joint_pos"]
     assert env.actions.lower_command.command_ranges == ((-0.5, 1.0), (-0.2, 0.2), (-0.8, 0.8))
     assert env.actions.lower_command.reward_reference_scale == (0.3, 0.1, 0.3)
@@ -348,6 +360,45 @@ def test_upper_train_resolves_checkpoint_through_native_signature_before_constru
         assert backend.create_isaaclab_env("Upper", env_cfg, args, convert_marl_to_single_agent=False) == "env"
 
 
+def test_upper_lower_migration_cli_forwards_source_and_uses_fresh_optimizer(tmp_path, monkeypatch):
+    from g1.tasks.upper_limb_agent import checkpoint_lower, checkpoint_sampling
+
+    source = tmp_path / "upper.pt"
+    torch.save({"infos": {}}, source)
+    lower = tmp_path / "lower.pt"
+    lower.touch()
+    native = ["--task", "Template-G1-Upper-Mobile-v0", "--checkpoint", str(source)]
+    cfg = SimpleNamespace(legacy_observations=False, actions=SimpleNamespace())
+    migration = object()
+    restored = []
+
+    def prepare(env_cfg, path, saved, replacement, height):
+        assert (env_cfg, path, saved, replacement, height) == (cfg, source, {"infos": {}}, lower, [-0.39, 0.05])
+        assert restored == [(cfg, source)]
+        return migration
+
+    def run(argv):
+        assert argv == [*native, "--no-resume_optimizer_state"]
+        backend._resolve_checkpoint(None, None, str(tmp_path))
+        env = backend.create_isaaclab_env(native[1], cfg)
+        assert env.unwrapped._frozen_lower_migration is migration
+
+    backend = SimpleNamespace(
+        create_rsl_rl_runner=create_rsl_rl_runner,
+        _resolve_checkpoint=lambda args, agent, path: source,
+        create_isaaclab_env=lambda task, cfg: SimpleNamespace(unwrapped=SimpleNamespace(cfg=cfg)),
+        run=run,
+    )
+    monkeypatch.setattr(checkpoint_lower, "prepare_frozen_lower_migration", prepare)
+    monkeypatch.setattr(checkpoint_sampling, "configure_dr_checkpoint_sampling", lambda *args: restored.append(args))
+    monkeypatch.setattr(cli, "importlib", SimpleNamespace(import_module=lambda name: backend))
+    migration_args = ["--frozen-lower-checkpoint", str(lower), "--upper-height-range", "-0.39", "0.05"]
+    assert cli.main(["train", *native, *migration_args]) == 0
+    with pytest.raises(SystemExit) as error:
+        cli.main(["train", *native, *migration_args, "--resume_optimizer_state"])
+    assert error.value.code == 2
+
+
 @pytest.mark.parametrize(
     "args",
     [
@@ -521,6 +572,132 @@ def test_mobile_runner_keeps_frozen_parameters_outside_ppo_and_checks_model_iden
     fixed = create_task_runner(_UpperEnv(), _agent(), evaluation=True)
     with pytest.raises(ValueError, match="mobile Upper"):
         fixed.load(checkpoint)
+
+
+def test_upper_lower_migration_archives_new_pair_and_height_with_fresh_statistics(tmp_path):
+    from g1.tasks.upper_limb_agent.checkpoint_lower import (
+        configure_checkpoint_playback,
+        prepare_frozen_lower_migration,
+    )
+    from g1.tasks.upper_limb_agent.config.g1.mobile_env_cfg import MobileActionsCfg, MobileCommandsCfg
+    from g1.tasks.upper_limb_agent.mdp.range_curriculum import RangeCurriculum
+    from g1.tasks.upper_limb_agent.symmetry import LEGACY_OBSERVATION_DIM
+
+    def frozen(name, depth, clip):
+        path = tmp_path / name / "model.pt"
+        (path.parent / "params").mkdir(parents=True)
+        (path.parent / "params/env.yaml").write_text(f"clip: {clip!r}", encoding="utf-8")
+        state = {"family": "g1.lower_limb_agent", "distribution": {"ranges": {"height_offset": [depth, 0.05]}}}
+        torch.save({"actor_state_dict": {}, "infos": {"g1_curriculum": state}}, path)
+        interface = {"input_dim": 650, "action_dim": 12, "clip": clip}
+        sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+        return SimpleNamespace(path=path, interface=interface, metadata={"sha256": sha256, "interface": interface})
+
+    def config():
+        return SimpleNamespace(
+            task_family="upper_limb_agent",
+            legacy_observations=False,
+            actions=MobileActionsCfg(),
+            commands=MobileCommandsCfg(),
+        )
+
+    class Env(_UpperEnv):
+        num_actions = 23
+
+        def __init__(self, cfg, lower):
+            super().__init__()
+            self.cfg = cfg
+            self.step_dt = 1 / 60
+            self.state = torch.zeros(self.num_envs, LEGACY_OBSERVATION_DIM)
+            self.observation_manager = SimpleNamespace(group_obs_dim={"policy": (LEGACY_OBSERVATION_DIM,)})
+            self.common_step_counter = 0
+            wrist = cfg.commands.wrist_pose
+            actions = cfg.actions
+            limits = (
+                actions.height_offset.height_offset_range,
+                *actions.lower_command.command_ranges,
+                *actions.pelvis_offset.offset_ranges,
+            )
+            self.course = RangeCurriculum(
+                wrist.range_curriculum,
+                limits,
+                wrist.height_task.shift_range,
+                (True, True, True),
+                self.num_envs,
+                self.device,
+                planar_probability=wrist.planar_task.probability,
+            )
+            self.cmd = SimpleNamespace(range_curriculum=self.course)
+            self.command_manager = SimpleNamespace(active_terms=["wrist_pose"], get_term=lambda _: self.cmd)
+            terms = {
+                "lower_command": SimpleNamespace(cfg=actions.lower_command),
+                "height_offset": SimpleNamespace(cfg=actions.height_offset),
+                "pelvis_offset": SimpleNamespace(cfg=actions.pelvis_offset),
+                "joint_pos": SimpleNamespace(
+                    cfg=actions.joint_pos, _joint_names=list(actions.joint_pos.joint_names), frozen_policy=lower
+                ),
+            }
+            self.action_manager = SimpleNamespace(
+                active_terms=list(terms), action_term_dim=[3, 1, 2, 17], get_term=terms.__getitem__
+            )
+
+        def reset(self):
+            assert self.cmd._restoring_ranges
+
+    old_lower = frozen("old", -0.405, None)
+    new_lower = frozen("new", -0.39, {"hip": [-1.0, 1.0]})
+    old = Env(config(), old_lower)
+    old.course.level = 10
+    old.course.ema.fill_(0.95)
+    old.course.planar_sampling.probability = 0.4
+    source = tmp_path / "source/model.pt"
+    create_task_runner(old, _agent()).save(source)
+    original = torch.load(source, weights_only=True)
+
+    cfg = config()
+    with pytest.raises(ValueError, match="Pass --upper-height-range -0.39 0.05"):
+        prepare_frozen_lower_migration(cfg, source, original, new_lower.path, None)
+    migration = prepare_frozen_lower_migration(cfg, source, original, new_lower.path, (-0.39, 0.05))
+    env = Env(cfg, new_lower)
+    runner = create_task_runner(env, _agent())
+    with pytest.raises(ValueError, match="control interface mismatch"):
+        runner.load(source)
+    env._frozen_lower_migration = migration
+    with pytest.raises(ValueError, match="fresh training optimizer"):
+        runner.load(source)
+    load_cfg = {"actor": True, "critic": True, "optimizer": False, "iteration": True}
+    new_lower.interface["action_dim"] = 13
+    with pytest.raises(ValueError, match="Frozen Lower model or interface differs"):
+        runner.load(source, load_cfg=load_cfg)
+    new_lower.interface["action_dim"] = 12
+    runner.load(source, load_cfg=load_cfg)
+    assert not hasattr(env, "_frozen_lower_migration")
+    assert env.course.level == 10 and env.course.planar_probability == 0.4
+    assert not env.course.ema.any()
+    for model in ("actor", "critic"):
+        for name, parameter in getattr(runner.alg, model).state_dict().items():
+            torch.testing.assert_close(parameter, original[f"{model}_state_dict"][name])
+
+    output = tmp_path / "migrated/model.pt"
+    runner.save(output)
+    saved = torch.load(output, weights_only=True)["infos"]
+    assert saved["g1_frozen_lower"]["sha256"] == new_lower.metadata["sha256"]
+    assert saved["g1_frozen_lower"]["interface"]["clip"] == new_lower.interface["clip"]
+    assert saved["g1_joint_target_clip"]["upper"] == cfg.actions.joint_pos.clip
+    assert saved["g1_joint_target_clip"]["clip_legacy_lower"]
+    playback = config()
+    configure_checkpoint_playback(playback, output)
+    archive = output.parent / saved["g1_frozen_lower"]["artifact"]
+    assert playback.actions.joint_pos.checkpoint_path == str(archive)
+    assert playback.actions.height_offset.height_offset_range == (-0.39, 0.05)
+    assert playback.actions.joint_pos.clip == cfg.actions.joint_pos.clip
+    assert playback.legacy_observations
+    create_task_runner(Env(playback, new_lower), _agent(), evaluation=True).load(output)
+    original["infos"].pop("g1_joint_target_clip")
+    legacy_playback = config()
+    configure_checkpoint_playback(legacy_playback, source, saved=original)
+    assert legacy_playback.actions.joint_pos.clip is None
+    assert not legacy_playback.actions.joint_pos.clip_legacy_lower
 
 
 def test_mobile_control_checkpoint_records_layout_rejects_legacy_and_physical_remapping(tmp_path):

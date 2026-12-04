@@ -13,6 +13,7 @@ from rsl_rl.runners import OnPolicyRunner
 
 from isaaclab.utils import to_dict
 
+from .checkpoint_lower import lower_interfaces_match
 from .symmetry import (
     FULL_OBSERVATION_DIM,
     LEGACY_OBSERVATION_DIM,
@@ -107,6 +108,15 @@ class UpperLimbOnPolicyRunner(OnPolicyRunner):
         if control is not None:
             infos = copy.deepcopy(infos) if infos is not None else {}
             infos["g1_control_interface"] = control
+        actions = getattr(self.env.unwrapped, "action_manager", None)
+        if actions is not None and "joint_pos" in actions.active_terms:
+            joint_cfg = getattr(actions.get_term("joint_pos"), "cfg", None)
+            if hasattr(joint_cfg, "clip"):
+                infos = copy.deepcopy(infos) if infos is not None else {}
+                infos["g1_joint_target_clip"] = {
+                    "upper": copy.deepcopy(joint_cfg.clip),
+                    "clip_legacy_lower": getattr(joint_cfg, "clip_legacy_lower", False),
+                }
         manager = getattr(self.env.unwrapped, "command_manager", None)
         if manager is not None and "wrist_pose" in manager.active_terms:
             command = manager.get_term("wrist_pose")
@@ -164,6 +174,17 @@ class UpperLimbOnPolicyRunner(OnPolicyRunner):
 
     def load(self, path, load_cfg=None, strict=True, map_location=None):
         saved = torch.load(path, weights_only=False, map_location="cpu")
+        raw = self.env.unwrapped
+        migration = getattr(raw, "_frozen_lower_migration", None)
+        if migration is not None and (
+            self._evaluation
+            or Path(path).resolve() != migration.source
+            or load_cfg is None
+            or load_cfg.get("optimizer")
+        ):
+            raise ValueError(
+                "Frozen Lower migration requires the specified source Upper and a fresh training optimizer"
+            )
         dr = self._domain_randomization()
         new_distribution = False
         if dr is not None and not self._evaluation:
@@ -174,8 +195,10 @@ class UpperLimbOnPolicyRunner(OnPolicyRunner):
                     "Resume Upper training from a checkpoint of the same or immediately preceding DR phase"
                 )
             new_distribution = json.dumps(source, sort_keys=True) != json.dumps(dr.settings(), sort_keys=True)
-        control = self.mobile_control_interface(self.env.unwrapped)
+        control = self.mobile_control_interface(raw)
         saved_control = (saved.get("infos") or {}).get("g1_control_interface")
+        if saved_control is not None and migration is not None and migration.height_range is not None:
+            saved_control = {**saved_control, "height_offset_range": list(migration.height_range)}
         migrate_observations = False
         if control is not None:
             # Enabled flags permit playback ablations; layout, mapping and cost scales are structural.
@@ -233,12 +256,23 @@ class UpperLimbOnPolicyRunner(OnPolicyRunner):
         if lower is not None:
             if expected is None:
                 raise ValueError("This mobile Upper checkpoint must record its frozen Lower model")
-            if expected["sha256"] != lower.metadata["sha256"] or expected["interface"] != lower.interface:
+            lower_sha256 = migration.lower_sha256 if migration is not None else expected["sha256"]
+            if lower_sha256 != lower.metadata["sha256"] or not lower_interfaces_match(
+                expected["interface"], lower.interface, replacement=migration is not None
+            ):
                 raise ValueError("Frozen Lower model or interface differs from the Upper checkpoint")
         elif expected is not None:
             raise ValueError("A mobile Upper checkpoint requires the frozen Lower environment")
         curriculum = self._range_curriculum()
         range_state = (saved.get("infos") or {}).get("g1_upper_ranges")
+        if migration is not None:
+            if curriculum is None or curriculum.cfg.reset_on_load or range_state is None:
+                raise ValueError("Frozen Lower migration requires restoring the source curriculum progress")
+            if migration.height_range is not None:
+                contract = range_state["contract"]
+                height = torch.tensor(migration.height_range, dtype=curriculum.final_ranges.dtype).tolist()
+                final_ranges = [height, *contract["final_ranges"][1:]]
+                range_state = {**range_state, "contract": {**contract, "final_ranges": final_ranges}}
         if (
             dr is not None
             and dr.phase > 1
@@ -250,12 +284,12 @@ class UpperLimbOnPolicyRunner(OnPolicyRunner):
             if range_state is None:
                 raise ValueError("Upper range curriculum state is missing; use range_curriculum.reset_on_load=true")
             # Validate and restore before any simulation reset; PPO owns all optimizer restoration.
-            curriculum.load_state_dict(range_state, self.env.unwrapped.common_step_counter)
-            if new_distribution:
-                curriculum.reset_statistics(self.env.unwrapped.common_step_counter)
+            curriculum.load_state_dict(range_state, raw.common_step_counter)
+            if migration is not None or new_distribution:
+                curriculum.reset_statistics(raw.common_step_counter)
                 logging.getLogger(__name__).info(
-                    "Upper DR phase %s started a fresh evaluation window at level %s, Planar probability %.2f",
-                    dr.phase,
+                    "%s started a fresh evaluation window at level %s, Planar probability %.2f",
+                    "Frozen Lower migration" if migration is not None else f"Upper DR phase {dr.phase}",
                     curriculum.level,
                     curriculum.planar_probability,
                 )
@@ -270,13 +304,14 @@ class UpperLimbOnPolicyRunner(OnPolicyRunner):
         else:
             result = super().load(path, load_cfg, strict, map_location)
         if curriculum is not None:
-            raw = self.env.unwrapped
             command = raw.command_manager.get_term("wrist_pose")
             command._restoring_ranges = True
             try:
                 raw.reset()  # Fresh physical episodes; checkpoint stores curriculum, not simulator state.
             finally:
                 command._restoring_ranges = False
+        if migration is not None:
+            del raw._frozen_lower_migration
         self._checkpoint_loaded = True
         return result
 

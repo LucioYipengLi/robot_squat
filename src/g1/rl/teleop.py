@@ -135,9 +135,9 @@ def run(argv, *, snapshot_path=None):
             raise ValueError("No checkpoint resolved for teleop; provide --checkpoint")
         upper = args.task_family == "upper_limb_agent"
         if upper:
-            from g1.tasks.upper_limb_agent.checkpoint_observations import configure_checkpoint_observations
+            from g1.tasks.upper_limb_agent.checkpoint_lower import configure_checkpoint_playback
 
-            configure_checkpoint_observations(env_cfg, checkpoint)
+            configure_checkpoint_playback(env_cfg, checkpoint)
         env_cfg.log_dir = os.path.dirname(checkpoint)
         common.apply_video_recording(env_cfg, env_cfg.log_dir, args, subdir="teleop", checkpoint_path=checkpoint)
         raw_env = common.create_isaaclab_env(args.task, env_cfg, args, convert_marl_to_single_agent=False)

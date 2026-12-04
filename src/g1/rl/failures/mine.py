@@ -16,13 +16,13 @@ def configure_checkpoint(env_cfg, agent_cfg, checkpoint):
 
     from isaaclab.utils.io import load_yaml
 
-    from g1.tasks.upper_limb_agent.checkpoint_observations import configure_checkpoint_observations
+    from g1.tasks.upper_limb_agent.checkpoint_lower import configure_checkpoint_playback
 
     agent_path = checkpoint.parent / "params/agent.yaml"
     if agent_path.is_file():
         agent_cfg.from_dict(load_yaml(str(agent_path)))
     saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
-    configure_checkpoint_observations(env_cfg, saved=saved)
+    configure_checkpoint_playback(env_cfg, checkpoint, saved=saved)
     course = (saved.get("infos") or {}).get("g1_upper_ranges") or {}
     contract = course.get("contract", {})
     target = contract.get("target") or {}

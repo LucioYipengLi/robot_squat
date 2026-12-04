@@ -13,12 +13,13 @@ import os
 import sys
 from contextlib import contextmanager, nullcontext
 from functools import partial
+from pathlib import Path
 
 from .task_registry import TASK_FAMILIES, get_task_family, resolve_task_family
 
 
 @contextmanager
-def _runner_adapter(backend, factory, *, restore_upper_observations=False):
+def _runner_adapter(backend, factory, *, upper_playback=False):
     """Scope the upstream constructor seam to one synchronous CLI invocation.
 
     The local IsaacLab entrypoints import create_rsl_rl_runner at module scope and expose no
@@ -31,15 +32,15 @@ def _runner_adapter(backend, factory, *, restore_upper_observations=False):
     if original is not create_rsl_rl_runner:
         raise RuntimeError("Unsupported IsaacLab runner constructor seam; review the project adapter")
 
-    if restore_upper_observations:
+    if upper_playback:
         resolve_checkpoint = backend._resolve_checkpoint
 
         def resolve_upper_checkpoint(args, agent_cfg, env_cfg, log_root):
             checkpoint = resolve_checkpoint(args, agent_cfg, env_cfg, log_root)
             if checkpoint is not None:
-                from g1.tasks.upper_limb_agent.checkpoint_observations import configure_checkpoint_observations
+                from g1.tasks.upper_limb_agent.checkpoint_lower import configure_checkpoint_playback
 
-                configure_checkpoint_observations(env_cfg, checkpoint)
+                configure_checkpoint_playback(env_cfg, checkpoint)
             return checkpoint
 
         backend._resolve_checkpoint = resolve_upper_checkpoint
@@ -48,13 +49,13 @@ def _runner_adapter(backend, factory, *, restore_upper_observations=False):
         yield
     finally:
         backend.create_rsl_rl_runner = original
-        if restore_upper_observations:
+        if upper_playback:
             backend._resolve_checkpoint = resolve_checkpoint
 
 
 @contextmanager
-def _upper_training_checkpoint_adapter(backend):
-    """Restore sampling after native checkpoint resolution and before creating command terms."""
+def _upper_training_checkpoint_adapter(backend, *, lower_checkpoint=None, upper_height_range=None):
+    """Configure the saved pair or a requested replacement before building managers."""
     resolve_checkpoint = backend._resolve_checkpoint
     create_env = backend.create_isaaclab_env
     checkpoint = None
@@ -65,13 +66,35 @@ def _upper_training_checkpoint_adapter(backend):
         return checkpoint
 
     def create_training_env(task, env_cfg, *args, **kwargs):
-        if getattr(getattr(env_cfg, "domain_randomization", None), "phase", 1) > 1:
+        dr_resume = getattr(getattr(env_cfg, "domain_randomization", None), "phase", 1) > 1
+        if dr_resume or lower_checkpoint is not None:
             if checkpoint is None:
-                raise ValueError("Upper domain randomization training requires --checkpoint")
+                raise ValueError("Upper domain randomization or Lower migration requires --checkpoint")
             from g1.tasks.upper_limb_agent.checkpoint_sampling import configure_dr_checkpoint_sampling
 
             configure_dr_checkpoint_sampling(env_cfg, checkpoint)
-        return create_env(task, env_cfg, *args, **kwargs)
+        migration = None
+        if checkpoint is not None and hasattr(env_cfg, "actions"):
+            import torch
+
+            from g1.tasks.upper_limb_agent.checkpoint_lower import (
+                prepare_frozen_lower_migration,
+                restore_checkpoint_pair,
+                restore_joint_target_clip,
+            )
+
+            saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
+            if lower_checkpoint is None:
+                restore_checkpoint_pair(env_cfg, checkpoint, saved)
+                restore_joint_target_clip(env_cfg, saved.get("infos") or {})
+            else:
+                migration = prepare_frozen_lower_migration(
+                    env_cfg, checkpoint, saved, lower_checkpoint, upper_height_range
+                )
+        env = create_env(task, env_cfg, *args, **kwargs)
+        if migration is not None:
+            env.unwrapped._frozen_lower_migration = migration
+        return env
 
     backend._resolve_checkpoint = resolve_training_checkpoint
     backend.create_isaaclab_env = create_training_env
@@ -101,6 +124,28 @@ def main(argv=None):
         parser.print_help()
         return 0
     selected, remaining = parser.parse_known_args(arguments)
+    lower_checkpoint = upper_height_range = None
+    if selected.action == "train":
+        parser.add_argument(
+            "--frozen-lower-checkpoint", type=Path, help="Upper Mobile: migrate to this frozen Lower checkpoint"
+        )
+        parser.add_argument(
+            "--upper-height-range", type=float, nargs=2, metavar=("MIN", "MAX"), help="Explicit migration bounds in m"
+        )
+        selected, remaining = parser.parse_known_args(arguments)
+        lower_checkpoint, upper_height_range = selected.frozen_lower_checkpoint, selected.upper_height_range
+        if lower_checkpoint is None and upper_height_range is not None:
+            parser.error("--upper-height-range requires --frozen-lower-checkpoint")
+        if lower_checkpoint is not None:
+            lower_checkpoint = lower_checkpoint.expanduser().resolve()
+            if not lower_checkpoint.is_file():
+                parser.error(f"--frozen-lower-checkpoint must name an existing file: {lower_checkpoint}")
+            if not any(arg == "--checkpoint" or arg.startswith("--checkpoint=") for arg in remaining):
+                parser.error("--frozen-lower-checkpoint requires the source Upper --checkpoint")
+            if "--resume_optimizer_state" in remaining:
+                parser.error("Frozen Lower migration uses a fresh PPO optimizer")
+            if "--no-resume_optimizer_state" not in remaining:
+                remaining.append("--no-resume_optimizer_state")
     if "--distributed" in remaining or int(os.environ.get("WORLD_SIZE", "1")) > 1:
         parser.error("Project entrypoints currently support single-process training only")
     if selected.action == "failures":
@@ -159,6 +204,8 @@ def main(argv=None):
         task, _ = task_parser.parse_known_args(remaining)
         if task.task is None:
             parser.error("--task is required for train/play")
+        if lower_checkpoint is not None and task.task != "Template-G1-Upper-Mobile-v0":
+            parser.error("--frozen-lower-checkpoint is a training option for Template-G1-Upper-Mobile-v0")
         try:
             family_name = resolve_task_family(task.task, expected=selected.task_family)
             family = get_task_family(family_name)
@@ -176,7 +223,9 @@ def main(argv=None):
         evaluation=selected.action == "play",
     )
     training_adapter = (
-        _upper_training_checkpoint_adapter(backend)
+        _upper_training_checkpoint_adapter(
+            backend, lower_checkpoint=lower_checkpoint, upper_height_range=upper_height_range
+        )
         if selected.action == "train" and family_name == "upper_limb_agent"
         else nullcontext()
     )
@@ -187,7 +236,7 @@ def main(argv=None):
             _runner_adapter(
                 backend,
                 factory,
-                restore_upper_observations=selected.action == "play" and family_name == "upper_limb_agent",
+                upper_playback=selected.action == "play" and family_name == "upper_limb_agent",
             ),
             training_adapter,
         ):

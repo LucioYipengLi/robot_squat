@@ -14,6 +14,21 @@ from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
 
 from .collisions import spawn_g1_with_arm_collisions
 
+# G1 absolute position-target limits in radians.
+UPPER_JOINT_POSITION_CLIP = {
+    "waist_yaw_joint": [-2.618, 2.618],
+    "waist_roll_joint": [-0.52, 0.52],
+    "waist_pitch_joint": [-0.52, 0.52],
+    ".*_shoulder_pitch_joint": [-3.0892, 2.6704],
+    "left_shoulder_roll_joint": [-1.5882, 2.2515],
+    "right_shoulder_roll_joint": [-2.2515, 1.5882],
+    ".*_shoulder_yaw_joint": [-2.618, 2.618],
+    ".*_elbow_joint": [-1.0472, 2.0944],
+    ".*_wrist_roll_joint": [-1.97222, 1.97222],
+    ".*_wrist_pitch_joint": [-1.61443, 1.61443],
+    ".*_wrist_yaw_joint": [-1.61443, 1.61443],
+}
+
 G1_29DOF_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
         func=spawn_g1_with_arm_collisions,

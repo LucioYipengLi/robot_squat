@@ -61,8 +61,16 @@ def test_fixed_height_must_fit_both_models():
         resolve_upper_height_range(upper, lower, (-0.40, 0.05))
 
 
-@pytest.mark.parametrize("replace,fixed,expected", [(False, None, -0.40), (True, None, -0.39), (False, -0.39, -0.39)])
-def test_upper_eval_prepares_expected_pair_and_height(tmp_path, monkeypatch, replace, fixed, expected):
+@pytest.mark.parametrize(
+    "replace,fixed,saved_height,expected",
+    [
+        (False, None, -0.40, -0.40),
+        (True, None, -0.40, -0.39),
+        (False, -0.39, -0.40, -0.39),
+        (False, None, -0.39, -0.39),
+    ],
+)
+def test_upper_eval_prepares_expected_pair_and_height(tmp_path, monkeypatch, replace, fixed, saved_height, expected):
     original = tmp_path / "artifacts" / "frozen_lower_model.pt"
     original.parent.mkdir()
     replacement = tmp_path / "new_lower.pt"
@@ -70,11 +78,11 @@ def test_upper_eval_prepares_expected_pair_and_height(tmp_path, monkeypatch, rep
         state = {"family": "g1.lower_limb_agent", "distribution": {"ranges": {"height_offset": [depth, 0.05]}}}
         torch.save({"actor_state_dict": {}, "infos": {"g1_curriculum": state}}, path)
     upper = tmp_path / "upper.pt"
-    lower_interface = {"input_dim": 650, "action_dim": 12}
+    lower_interface = {"input_dim": 650, "action_dim": 12, "clip": None}
     control = {
         "schema_version": 4,
         "policy_observation_dim": FULL_OBSERVATION_DIM,
-        "height_offset_range": [-0.40, 0.05],
+        "height_offset_range": [saved_height, 0.05],
     }
     infos = {
         "g1_frozen_lower": {"sha256": jobs.digest_file(original), "interface": lower_interface},
@@ -110,7 +118,8 @@ def test_upper_eval_prepares_expected_pair_and_height(tmp_path, monkeypatch, rep
     assert cfg.actions.height_offset.height_offset_range == (expected, 0.05)
 
     loaded = SimpleNamespace(
-        metadata={"sha256": jobs.digest_file(selected), "checkpoint": str(selected)}, interface=lower_interface
+        metadata={"sha256": jobs.digest_file(selected), "checkpoint": str(selected)},
+        interface={**lower_interface, "clip": {"hip": [-1.0, 1.0]} if replace else None},
     )
     curriculum = cfg.commands.wrist_pose.range_curriculum
     curriculum.lower_ranges = torch.tensor([[[expected, 0.05]]])
